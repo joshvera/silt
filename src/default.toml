@@ -1,0 +1,54 @@
+# silt configuration. `silt init` writes this file to ~/.config/silt/config.toml.
+
+# "dark" or "light", to match your terminal.
+theme = "dark"
+
+[clean]
+# A folder qualifies once nothing inside it was written for this long.
+idle_hours = 6
+# Folders with less build output than this are not worth listing.
+min_mib = 100
+# Text files such as job records. A folder whose path appears in one is never cleaned.
+protect_mentions_in = []
+
+# Each area is a group on the map. Every path that `include` matches is measured as one folder.
+#   *             matches within one path component
+#   scratch       color by idle time, and count toward the scratch totals
+#   clean         allow `silt clean` to remove build output here
+#   split_groups  replace a matched folder that only holds git checkouts by the folders inside it
+# Folders from an area's second and later patterns are shown with their parent's name.
+# When areas overlap, a folder belongs to the most specific match and is never counted twice. It is only cleaned
+# if every area that matches it says so. `exclude` only applies to its own area: nothing at or inside an excluded path is cleaned
+# there, even where another pattern of that area matches. Repeat it in every area that needs it.
+
+[[area]]
+name = "Temp"
+include = ["/tmp/*"]
+scratch = true
+clean = true
+
+[[area]]
+name = "Caches"
+include = ["~/Library/Caches/*", "~/.cache/*"]
+scratch = true
+
+[[area]]
+name = "Library"
+include = ["~/Library/Application Support/*", "~/Library/Developer/*"]
+
+# macOS asks for permission before a program may read the folders excluded here.
+[[area]]
+name = "Home"
+include = ["~/*"]
+exclude = ["~/Desktop", "~/Documents", "~/Downloads", "~/Library", "~/Movies", "~/Music", "~/Pictures", "~/Public", "~/.Trash"]
+
+[[area]]
+name = "Apps"
+include = ["/Applications", "/opt/homebrew", "/Library"]
+
+# [[area]]
+# name = "Worktrees"
+# include = ["~/src/*/.worktrees/*"]
+# scratch = true
+# clean = true
+# split_groups = true
