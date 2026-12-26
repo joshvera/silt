@@ -87,12 +87,13 @@ fn scan_due(now: f64, last: &Scan, not_before: f64, looked: Looked, asked: bool)
 /// Decides when to scan, running the configured command only when its answer could start one.
 struct Schedule<'a> {
     command: Option<&'a str>,
+    limit: Duration,
     ask_after: f64,
 }
 
 impl<'a> Schedule<'a> {
     fn new(command: Option<&'a str>) -> Self {
-        Self { command, ask_after: 0.0 }
+        Self { command, limit: ASK_LIMIT, ask_after: 0.0 }
     }
 
     fn due(&mut self, now: f64, last: &Scan, not_before: f64, asked: bool, stop: &AtomicBool) -> bool {
@@ -102,7 +103,7 @@ impl<'a> Schedule<'a> {
                     return false;
                 }
                 self.ask_after = now + ASK_EVERY;
-                looked::ask(command, ASK_LIMIT, stop)
+                looked::ask(command, self.limit, stop)
             }
             _ => Looked::Unknown,
         };
@@ -236,6 +237,11 @@ mod tests {
         Scan { finished, took, ..Scan::default() }
     }
 
+    /// A schedule that waits long enough for a busy machine not to turn an answer into a timeout.
+    fn patient(command: &str) -> Schedule<'_> {
+        Schedule { limit: Duration::from_secs(60), ..Schedule::new(Some(command)) }
+    }
+
     fn due(schedule: &mut Schedule, now: f64, last: &Scan) -> bool {
         schedule.due(now, last, 0.0, false, &AtomicBool::new(false))
     }
@@ -263,7 +269,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().join("runs");
         let command = counted(&runs, "echo yes");
-        let mut schedule = Schedule::new(Some(&command));
+        let mut schedule = patient(&command);
         let last = scan(10_000.0, 160.0);
         assert!(!due(&mut schedule, 10_599.0, &last));
         assert_eq!(count_runs(&runs), 0, "asked when no scan could start");
@@ -273,7 +279,7 @@ mod tests {
 
     #[test]
     fn while_nobody_is_looking_only_a_request_starts_a_scan() {
-        let mut schedule = Schedule::new(Some("echo no"));
+        let mut schedule = patient("echo no");
         let last = scan(10_000.0, 160.0);
         assert!(!due(&mut schedule, 1e9, &last));
         assert!(!due(&mut schedule, 2e9, &Scan::default()), "not even the first");
@@ -285,7 +291,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (runs, watching) = (dir.path().join("runs"), dir.path().join("watching"));
         let command = counted(&runs, &format!("test -e '{}' && echo yes || echo no", watching.display()));
-        let mut schedule = Schedule::new(Some(&command));
+        let mut schedule = patient(&command);
         let last = scan(10_000.0, 160.0);
         assert!(!due(&mut schedule, 20_000.0, &last));
         std::fs::write(&watching, "").unwrap();
@@ -296,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_command_that_fails_leaves_the_hourly_rest() {
-        let mut schedule = Schedule::new(Some("exit 1"));
+        let mut schedule = patient("exit 1");
         let last = scan(10_000.0, 160.0);
         assert!(!due(&mut schedule, 13_599.0, &last));
         assert!(due(&mut schedule, 13_600.0 + ASK_EVERY, &last));

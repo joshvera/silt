@@ -23,6 +23,8 @@ struct Group(Child);
 impl Drop for Group {
     fn drop(&mut self) {
         let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
+        // The command's own process may have moved to another group. Waiting for it then would not end.
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
@@ -117,6 +119,15 @@ mod tests {
         assert_eq!(ask(&command, Duration::from_secs(3), &AtomicBool::new(false)), Looked::Unknown);
         assert!(started.elapsed() < Duration::from_secs(30), "waited for the command");
         assert_gone(written_pid(&pid));
+    }
+
+    #[test]
+    fn a_command_that_leaves_its_own_group_is_still_ended() {
+        let started = Instant::now();
+        // The command's own shell joins the group of the test, out of reach of a signal to the group it was given.
+        let command = "exec perl -e 'setpgrp(0, getpgrp(getppid())) or die; sleep 40'";
+        assert_eq!(ask(command, Duration::from_secs(3), &AtomicBool::new(false)), Looked::Unknown);
+        assert!(started.elapsed() < Duration::from_secs(20), "waited for the command");
     }
 
     #[test]
