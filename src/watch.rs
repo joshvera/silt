@@ -16,7 +16,9 @@ use crate::text::{amount, count, span};
 use crate::ui::{self, theme::Theme};
 use crate::units::Units;
 
-const REST: f64 = 600.0;
+/// Seconds a finished scan rests before the next one. A scan walks every folder, so it costs much more than the
+/// free-space readings, and the view may well have nobody looking at it.
+const REST: f64 = 3600.0;
 const REDRAW: f64 = 3.0;
 
 #[derive(Default)]
@@ -65,12 +67,17 @@ pub fn full_scan(app: &App, old: &Scan, stop: &AtomicBool, found: &(dyn Fn(Folde
     }))
 }
 
+/// True when the next scan should start: the last one has rested, or one was asked for.
+/// `not_before` holds off a retry after a scan that did not finish.
+fn scan_due(now: f64, last: &Scan, not_before: f64, asked: bool) -> bool {
+    asked || now >= (last.finished + REST.max(2.0 * last.took)).max(not_before)
+}
+
 fn keep_scanning(app: &App, store: &Store, shared: &Shared) {
     let mut wait_until = 0.0;
     while !shared.stop.load(Ordering::Relaxed) {
         let old = shared.progress().scan.clone();
-        let due = (old.finished + REST.max(2.0 * old.took)).max(wait_until);
-        if now() < due && !shared.rescan.swap(false, Ordering::Relaxed) {
+        if !scan_due(now(), &old, wait_until, shared.rescan.swap(false, Ordering::Relaxed)) {
             std::thread::sleep(Duration::from_millis(300));
             continue;
         }
@@ -179,4 +186,40 @@ pub fn run(app: App, store: Store) -> Result<()> {
 
 fn store_if_owner(owner: &Option<File>, action: impl FnOnce() -> Result<()>) -> Result<()> {
     if owner.is_some() { action() } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(finished: f64, took: f64) -> Scan {
+        Scan { finished, took, ..Scan::default() }
+    }
+
+    #[test]
+    fn a_scan_rests_for_an_hour() {
+        let last = scan(10_000.0, 160.0);
+        assert!(!scan_due(13_599.0, &last, 0.0, false), "scanned again within the hour");
+        assert!(scan_due(13_600.0, &last, 0.0, false));
+        assert!(scan_due(1e9, &Scan::default(), 0.0, false), "the first scan does not wait");
+    }
+
+    #[test]
+    fn a_slow_scan_rests_twice_as_long_as_it_took() {
+        let last = scan(10_000.0, 2_000.0);
+        assert!(!scan_due(13_999.0, &last, 0.0, false));
+        assert!(scan_due(14_000.0, &last, 0.0, false));
+    }
+
+    #[test]
+    fn an_unfinished_scan_is_retried_later() {
+        let last = scan(10_000.0, 160.0);
+        assert!(!scan_due(20_000.0, &last, 20_060.0, false));
+        assert!(scan_due(20_060.0, &last, 20_060.0, false));
+    }
+
+    #[test]
+    fn asking_for_a_scan_skips_every_wait() {
+        assert!(scan_due(10_001.0, &scan(10_000.0, 160.0), 20_000.0, true));
+    }
 }
