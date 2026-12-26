@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyModifiers};
 
 use crate::App;
 use crate::busy::working_folders;
+use crate::looked::{self, Looked};
 use crate::scan::{self, Folder};
 use crate::state::{GIB, SAMPLE_EVERY, Sample, Scan, Store, now, volume};
 use crate::text::{amount, count, span};
@@ -19,6 +20,11 @@ use crate::units::Units;
 /// Seconds a finished scan rests before the next one. A scan walks every folder, so it costs much more than the
 /// free-space readings, and the view may well have nobody looking at it.
 const REST: f64 = 3600.0;
+/// The rest while `looked_at_command` says that someone is looking.
+const REST_LOOKED_AT: f64 = 600.0;
+/// Seconds between runs of that command, once someone looking would get a scan.
+const ASK_EVERY: f64 = 10.0;
+const ASK_LIMIT: Duration = Duration::from_secs(5);
 const REDRAW: f64 = 3.0;
 
 #[derive(Default)]
@@ -67,17 +73,51 @@ pub fn full_scan(app: &App, old: &Scan, stop: &AtomicBool, found: &(dyn Fn(Folde
     }))
 }
 
-/// True when the next scan should start: the last one has rested, or one was asked for.
-/// `not_before` holds off a retry after a scan that did not finish.
-fn scan_due(now: f64, last: &Scan, not_before: f64, asked: bool) -> bool {
-    asked || now >= (last.finished + REST.max(2.0 * last.took)).max(not_before)
+/// True when the next scan should start: one was asked for, or the last one has rested and nobody said that
+/// no one is looking. `not_before` holds off a retry after a scan that did not finish.
+fn scan_due(now: f64, last: &Scan, not_before: f64, looked: Looked, asked: bool) -> bool {
+    let rest = match looked {
+        Looked::Yes => REST_LOOKED_AT,
+        Looked::Unknown => REST,
+        Looked::No => return asked,
+    };
+    asked || now >= (last.finished + rest.max(2.0 * last.took)).max(not_before)
+}
+
+/// Decides when to scan, running the configured command only when its answer could start one.
+struct Schedule<'a> {
+    command: Option<&'a str>,
+    ask_after: f64,
+}
+
+impl<'a> Schedule<'a> {
+    fn new(command: Option<&'a str>) -> Self {
+        Self { command, ask_after: 0.0 }
+    }
+
+    fn due(&mut self, now: f64, last: &Scan, not_before: f64, asked: bool, stop: &AtomicBool) -> bool {
+        let looked = match self.command {
+            Some(command) if !asked => {
+                if now < self.ask_after || !scan_due(now, last, not_before, Looked::Yes, false) {
+                    return false;
+                }
+                self.ask_after = now + ASK_EVERY;
+                looked::ask(command, ASK_LIMIT, stop)
+            }
+            _ => Looked::Unknown,
+        };
+        scan_due(now, last, not_before, looked, asked)
+    }
 }
 
 fn keep_scanning(app: &App, store: &Store, shared: &Shared) {
     let mut wait_until = 0.0;
+    let mut schedule = Schedule::new(app.config.looked_at_command.as_deref());
     while !shared.stop.load(Ordering::Relaxed) {
         let old = shared.progress().scan.clone();
-        if !scan_due(now(), &old, wait_until, shared.rescan.swap(false, Ordering::Relaxed)) {
+        let asked = shared.rescan.swap(false, Ordering::Relaxed);
+        // Quitting ends a running command, and must not look like a reason to start a scan.
+        if !schedule.due(now(), &old, wait_until, asked, &shared.stop) || shared.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(300));
             continue;
         }
@@ -196,30 +236,92 @@ mod tests {
         Scan { finished, took, ..Scan::default() }
     }
 
+    fn due(schedule: &mut Schedule, now: f64, last: &Scan) -> bool {
+        schedule.due(now, last, 0.0, false, &AtomicBool::new(false))
+    }
+
+    /// A command that records each run in `runs` and then does `answer`.
+    fn counted(runs: &std::path::Path, answer: &str) -> String {
+        format!("echo >> '{}'; {answer}", runs.display())
+    }
+
+    fn count_runs(runs: &std::path::Path) -> usize {
+        std::fs::read_to_string(runs).unwrap_or_default().lines().count()
+    }
+
     #[test]
-    fn a_scan_rests_for_an_hour() {
+    fn without_a_command_a_scan_rests_for_an_hour() {
+        let mut schedule = Schedule::new(None);
         let last = scan(10_000.0, 160.0);
-        assert!(!scan_due(13_599.0, &last, 0.0, false), "scanned again within the hour");
-        assert!(scan_due(13_600.0, &last, 0.0, false));
-        assert!(scan_due(1e9, &Scan::default(), 0.0, false), "the first scan does not wait");
+        assert!(!due(&mut schedule, 13_599.0, &last), "scanned again within the hour");
+        assert!(due(&mut schedule, 13_600.0, &last));
+        assert!(due(&mut schedule, 1e9, &Scan::default()), "the first scan does not wait");
+    }
+
+    #[test]
+    fn while_looked_at_a_scan_rests_for_ten_minutes_and_nothing_is_asked_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        let command = counted(&runs, "echo yes");
+        let mut schedule = Schedule::new(Some(&command));
+        let last = scan(10_000.0, 160.0);
+        assert!(!due(&mut schedule, 10_599.0, &last));
+        assert_eq!(count_runs(&runs), 0, "asked when no scan could start");
+        assert!(due(&mut schedule, 10_600.0, &last));
+        assert_eq!(count_runs(&runs), 1);
+    }
+
+    #[test]
+    fn while_nobody_is_looking_only_a_request_starts_a_scan() {
+        let mut schedule = Schedule::new(Some("echo no"));
+        let last = scan(10_000.0, 160.0);
+        assert!(!due(&mut schedule, 1e9, &last));
+        assert!(!due(&mut schedule, 2e9, &Scan::default()), "not even the first");
+        assert!(schedule.due(2e9, &last, 0.0, true, &AtomicBool::new(false)));
+    }
+
+    #[test]
+    fn becoming_looked_at_starts_a_scan_at_the_next_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runs, watching) = (dir.path().join("runs"), dir.path().join("watching"));
+        let command = counted(&runs, &format!("test -e '{}' && echo yes || echo no", watching.display()));
+        let mut schedule = Schedule::new(Some(&command));
+        let last = scan(10_000.0, 160.0);
+        assert!(!due(&mut schedule, 20_000.0, &last));
+        std::fs::write(&watching, "").unwrap();
+        assert!(!due(&mut schedule, 20_000.0 + ASK_EVERY - 1.0, &last));
+        assert_eq!(count_runs(&runs), 1, "asked again too soon");
+        assert!(due(&mut schedule, 20_000.0 + ASK_EVERY, &last));
+    }
+
+    #[test]
+    fn a_command_that_fails_leaves_the_hourly_rest() {
+        let mut schedule = Schedule::new(Some("exit 1"));
+        let last = scan(10_000.0, 160.0);
+        assert!(!due(&mut schedule, 13_599.0, &last));
+        assert!(due(&mut schedule, 13_600.0 + ASK_EVERY, &last));
     }
 
     #[test]
     fn a_slow_scan_rests_twice_as_long_as_it_took() {
         let last = scan(10_000.0, 2_000.0);
-        assert!(!scan_due(13_999.0, &last, 0.0, false));
-        assert!(scan_due(14_000.0, &last, 0.0, false));
+        for looked in [Looked::Yes, Looked::Unknown] {
+            assert!(!scan_due(13_999.0, &last, 0.0, looked, false));
+            assert!(scan_due(14_000.0, &last, 0.0, looked, false));
+        }
     }
 
     #[test]
     fn an_unfinished_scan_is_retried_later() {
         let last = scan(10_000.0, 160.0);
-        assert!(!scan_due(20_000.0, &last, 20_060.0, false));
-        assert!(scan_due(20_060.0, &last, 20_060.0, false));
+        assert!(!scan_due(20_000.0, &last, 20_060.0, Looked::Yes, false));
+        assert!(scan_due(20_060.0, &last, 20_060.0, Looked::Yes, false));
     }
 
     #[test]
     fn asking_for_a_scan_skips_every_wait() {
-        assert!(scan_due(10_001.0, &scan(10_000.0, 160.0), 20_000.0, true));
+        for looked in [Looked::Yes, Looked::No, Looked::Unknown] {
+            assert!(scan_due(10_001.0, &scan(10_000.0, 160.0), 20_000.0, looked, true));
+        }
     }
 }

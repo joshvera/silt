@@ -72,6 +72,23 @@ Open files of other users' processes may not be visible without root.
 are in [`src/default.toml`](src/default.toml). History and the last scan are kept in `~/.cache/silt`.
 `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` replace `~/.config` and `~/.cache` when they are set.
 
+The live view measures the folders again every hour, and `r` does it at once. To scan only while you are looking,
+set `looked_at_command` to a command that knows, for example one that asks your terminal multiplexer whether the
+pane is on screen. It runs with `sh -c` in the environment of `silt`, prints `yes` or `no`, and must exit
+successfully. Write it at the top of the file, before the first `[section]`:
+
+```toml
+looked_at_command = 'test -e /tmp/watching && echo yes || echo no'
+```
+
+- While it says yes, folders are measured every 10 minutes at most, and at once if the last scan is older than that.
+- While it says no, they are not measured.
+- When it fails, answers something else, or takes over 5 seconds, they are measured hourly.
+
+It runs every 10 seconds, but only once the last scan is at least 10 minutes old. It and what it started are ended
+when it answers or runs out of time. If it can fail, make sure it fails rather than printing `no`. Only one window
+measures, so the command is asked about that window and not about others.
+
 Only the volume that holds the home folder is measured. macOS folders that need permission, such as Desktop and
 Documents, are excluded by default.
 

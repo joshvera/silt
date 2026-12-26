@@ -3,6 +3,7 @@
 mod busy;
 mod clean;
 mod config;
+mod looked;
 mod scan;
 mod state;
 #[cfg(test)]

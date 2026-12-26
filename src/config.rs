@@ -20,6 +20,8 @@ pub enum ThemeName {
 pub struct Config {
     #[serde(default)]
     pub theme: ThemeName,
+    /// A shell command that says whether anyone is looking at the live view.
+    pub looked_at_command: Option<String>,
     #[serde(default)]
     pub clean: CleanRules,
     #[serde(rename = "area")]
@@ -93,6 +95,9 @@ impl Config {
         if config.clean.idle_hours.is_nan() || config.clean.idle_hours < 1.0 {
             bail!("clean.idle_hours must be at least 1");
         }
+        if config.looked_at_command.as_ref().is_some_and(|c| c.trim().is_empty()) {
+            bail!("looked_at_command is empty: remove it, or give it a command");
+        }
         let areas = config.areas.iter_mut().flat_map(|a| a.include.iter_mut().chain(a.exclude.iter_mut()));
         for path in areas.chain(config.clean.protect_mentions_in.iter_mut()) {
             if let Ok(rest) = path.strip_prefix("~") {
@@ -139,6 +144,7 @@ mod tests {
             area("exclude = [\"relative\"]"),
             format!("{}\n{}", area(""), area("")),
             format!("[clean]\nidle_hours = 0\n{}", area("")),
+            format!("looked_at_command = \" \"\n{}", area("")),
         ] {
             assert!(Config::parse(&bad, Path::new("/h")).is_err(), "accepted: {bad}");
         }

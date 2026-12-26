@@ -3,6 +3,12 @@
 # "dark" or "light", to match your terminal.
 theme = "dark"
 
+# Optional. A command that says whether anyone is looking at the live view, for example one that asks your terminal
+# multiplexer whether this pane is on screen. It runs with `sh -c`, prints `yes` or `no`, and must exit successfully.
+# While it says yes, folders are rescanned every 10 minutes at most. While it says no, they are not rescanned.
+# Without it, or when it fails or takes over 5 seconds, they are rescanned hourly.
+# looked_at_command = 'test -e /tmp/watching && echo yes || echo no'
+
 [clean]
 # A folder qualifies once nothing inside it was written for this long.
 idle_hours = 6
