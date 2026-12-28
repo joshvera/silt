@@ -82,7 +82,8 @@ looked_at_command = 'test -e /tmp/watching && echo yes || echo no'
 ```
 
 - While it says yes, folders are measured every 10 minutes at most. If the last scan is already older than that,
-  the next one starts within about 10 seconds. A scan that took over 5 minutes still rests twice as long as it took.
+  the next one starts within about 10 seconds. A scan that took over 5 minutes rests twice as long as it took, up to
+  an hour.
 - While it says no, they are not measured.
 - When it fails, answers something else, or takes over 5 seconds, they are measured hourly.
 
