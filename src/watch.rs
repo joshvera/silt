@@ -81,7 +81,9 @@ fn scan_due(now: f64, last: &Scan, not_before: f64, looked: Looked, asked: bool)
         Looked::Unknown => REST,
         Looked::No => return asked,
     };
-    asked || now >= (last.finished + rest.max(2.0 * last.took)).max(not_before)
+    // A slow scan rests twice as long as it took. `took` also counts time spent waiting, which can be hours, so this
+    // stops at the hourly rest.
+    asked || now >= (last.finished + rest.max((2.0 * last.took).min(REST))).max(not_before)
 }
 
 /// Decides when to scan, running the configured command only when its answer could start one.
@@ -309,11 +311,18 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_scan_rests_twice_as_long_as_it_took() {
-        let last = scan(10_000.0, 2_000.0);
+    fn while_looked_at_a_slow_scan_rests_twice_as_long_as_it_took() {
+        let last = scan(10_000.0, 1_000.0);
+        assert!(!scan_due(11_999.0, &last, 0.0, Looked::Yes, false));
+        assert!(scan_due(12_000.0, &last, 0.0, Looked::Yes, false));
+    }
+
+    #[test]
+    fn a_very_slow_scan_delays_the_next_by_an_hour_at_most() {
+        let last = scan(100_000.0, 80_000.0);
         for looked in [Looked::Yes, Looked::Unknown] {
-            assert!(!scan_due(13_999.0, &last, 0.0, looked, false));
-            assert!(scan_due(14_000.0, &last, 0.0, looked, false));
+            assert!(!scan_due(103_599.0, &last, 0.0, looked, false));
+            assert!(scan_due(103_600.0, &last, 0.0, looked, false), "rested over an hour");
         }
     }
 
